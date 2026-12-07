@@ -73,8 +73,10 @@ INVALIDOS_VEHICLE_TYPE = NULOS_GENERICOS | {
     "haul for h", "home made", "vehicle tr", "carrier",
 }
 
-INVALIDOS_LATITUDE = {"", "0"}
-INVALIDOS_LONGITUDE = {"", "0"}
+# Lido como double, o zero vira o texto "0.0" (e não "0") depois do cast
+# para string; os dois ficam aqui, mas o retângulo de NYC abaixo já os exclui.
+INVALIDOS_LATITUDE = {"", "0", "0.0"}
+INVALIDOS_LONGITUDE = {"", "0", "0.0"}
 
 INVALIDOS_LOCATION = {"", ",  \n(0.0, 0.0)"}
 
@@ -651,7 +653,8 @@ def limpar_spark(df, colunas=None):
 
     Tudo roda com funções nativas do Spark (sem UDF), então escala bem.
     `colunas`: quais colunas limpar. Padrão: todas.
-    Latitude/longitude saem como double.
+    Latitude/longitude saem como double; se uma delas for inválida, as duas
+    e a coluna location viram null juntas.
     """
     from pyspark.sql import functions as F
 
@@ -696,5 +699,14 @@ def limpar_spark(df, colunas=None):
         if col in alvo and col in df.columns:
             x = F.expr(f"try_cast(`{col}` AS DOUBLE)")
             df = df.withColumn(col, F.when(x.between(lo, hi), x))
+
+    # Um ponto só vale com as duas coordenadas: se uma delas ficou nula,
+    # anula a outra e também `location`, que repete o mesmo ponto em texto.
+    # Assim latitude, longitude e location ficam sempre consistentes entre si.
+    if {"latitude", "longitude"} <= set(df.columns) and {"latitude", "longitude"} & alvo:
+        ponto_valido = F.col("latitude").isNotNull() & F.col("longitude").isNotNull()
+        for col in ("latitude", "longitude", "location"):
+            if col in alvo and col in df.columns:
+                df = df.withColumn(col, F.when(ponto_valido, F.col(col)))
 
     return df
