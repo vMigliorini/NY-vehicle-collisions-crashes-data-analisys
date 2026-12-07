@@ -16,6 +16,7 @@ INVALIDOS_CONTRIBUTING_FACTOR = {
     "",
     "unspecified",
     "does not apply",
+    "other vehicular",  # categoria genérica, não diz qual foi o fator
 }
 
 INVALIDOS_VEHICLE_TYPE = NULOS_GENERICOS | {
@@ -635,6 +636,10 @@ LIMITES_COORD = {
     "longitude": (LON_MIN, LON_MAX),
 }
 
+# Faixas de CEP de NYC: 100xx-104xx (Manhattan, Staten Island, Bronx)
+# e 110xx-116xx (Queens, Brooklyn). Fora delas -> null.
+FAIXAS_ZIP_NYC = [(10001, 10499), (11001, 11697)]
+
 def _invalidos(coluna):
     # Mesma regra do limpar(): coluna sem regra própria usa NULOS_GENERICOS
     return INVALIDOS_POR_COLUNA.get(coluna, NULOS_GENERICOS)
@@ -654,7 +659,7 @@ def limpar_spark(df, colunas=None):
     Tudo roda com funções nativas do Spark (sem UDF), então escala bem.
     `colunas`: quais colunas limpar. Padrão: todas.
     Latitude/longitude saem como double; se uma delas for inválida, as duas
-    e a coluna location viram null juntas.
+    e a coluna location viram null juntas. CEP fora das faixas de NYC vira null.
     """
     from pyspark.sql import functions as F
 
@@ -708,5 +713,15 @@ def limpar_spark(df, colunas=None):
         for col in ("latitude", "longitude", "location"):
             if col in alvo and col in df.columns:
                 df = df.withColumn(col, F.when(ponto_valido, F.col(col)))
+
+    # CEP: fora das faixas de NYC -> null. A coluna sai como texto do passo
+    # anterior; o try_cast evita erro com valor não numérico.
+    if "zip_code" in alvo and "zip_code" in df.columns:
+        z = F.expr("try_cast(`zip_code` AS INT)")
+        dentro = None
+        for lo, hi in FAIXAS_ZIP_NYC:
+            faixa = z.between(lo, hi)
+            dentro = faixa if dentro is None else (dentro | faixa)
+        df = df.withColumn("zip_code", F.when(dentro, F.col("zip_code")))
 
     return df
